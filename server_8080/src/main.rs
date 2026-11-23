@@ -141,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
                     let result = recv.await.expect("should not close before sending");
                     let message = match msg_recv.try_recv() {
                         Ok(m) => {
-                            if m.get_inner_msg().expect("has msg").get_message() == uname {
+                            if m.get_inner_msg().expect("has msg").get_username() == uname {
                                 // client is responsible for displaying its own messages
                                 Vec::new()
                             } else {
