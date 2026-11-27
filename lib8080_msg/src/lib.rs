@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, FileTimes};
 use std::io::ErrorKind;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 #[cfg(feature = "async")]
 use std::marker::Unpin;
 use std::ops::{Deref, DerefMut};
@@ -22,7 +22,7 @@ use std::time::SystemTime;
 #[cfg(feature = "async")]
 use tokio::fs::{self as async_fs, File as AsyncFile, FileTimes as AsyncTimes};
 #[cfg(feature = "async")]
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 // could change into a TinyStr in the future
 /// The type representing a username.
 ///
@@ -381,10 +381,29 @@ pub enum Packet {
     },
 }
 impl Packet {
+    /// Read a [`Packet`] from a reader.
+    pub fn read<R: Read>(reader: &mut R) -> io::Result<Self> {
+        let mut size = [0u8; 4];
+        reader.read_exact(&mut size)?;
+        let size = u32::from_be_bytes(size) as usize;
+        let mut data = vec![0u8; size];
+        reader.read_exact(&mut data)?;
+        Ok(serde_json::from_slice(&data).map_err(|err| io::Error::other(err))?)
+    }
+    /// Read a [`Packet`] from a reader
+    #[cfg(feature = "async")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
+    pub async fn read_async<R: AsyncReadExt + Unpin>(reader: &mut R) -> io::Result<Self> {
+        let size = reader.read_u32().await? as usize;
+        let mut data = vec![0u8; size];
+        reader.read_exact(&mut data).await?;
+        Ok(serde_json::from_slice(&data).map_err(|err| io::Error::other(err))?)
+    }
     /// Send a [`Packet`] to a writer.
     pub fn send<W: Write>(&self, stream: &mut W) -> io::Result<()> {
         let data_as_bytes = Vec::try_from(self).map_err(io::Error::other)?;
-        stream.write_all(&data_as_bytes)
+        stream.write_all(&data_as_bytes)?;
+        stream.flush()
     }
     /// Send a [`Packet`] to an async writer.
     ///
@@ -400,7 +419,8 @@ impl Packet {
     #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub async fn send_async<W: AsyncWriteExt + Unpin>(&self, stream: &mut W) -> io::Result<()> {
         let data_as_bytes = Vec::try_from(self).map_err(io::Error::other)?;
-        stream.write_all(&data_as_bytes).await
+        stream.write_all(&data_as_bytes).await?;
+        stream.flush().await
     }
     /// Get the inner [`Message`] of a [`Packet`].
     ///
