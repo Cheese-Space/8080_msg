@@ -77,10 +77,7 @@ pub async fn register_user<R: AsyncReadExt + Unpin>(
     stream: &mut R,
     query_sender: &mpsc::Sender<query::Query>,
 ) -> Result<(ID, lib::Username), Error> {
-    let size = stream.read_u32().await? as usize;
-    let mut data = vec![0u8; size];
-    stream.read_exact(&mut data).await?;
-    let Packet::Join(uname) = serde_json::from_slice(&data)? else {
+    let Packet::Join(uname) = Packet::read_async(stream).await? else {
         return Err(Error::FirstRequestNotJoin);
     };
     username_check(&uname)?;

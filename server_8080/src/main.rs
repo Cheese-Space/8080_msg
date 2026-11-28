@@ -11,6 +11,7 @@ use lib8080_msg::*;
 use log::LevelFilter;
 use std::collections::HashMap;
 use std::env::{self, home_dir};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::id as pid;
 use std::sync::Arc;
@@ -120,21 +121,18 @@ async fn main() -> anyhow::Result<()> {
                     log::warn!("failed to send {N_MOST_RECENT} most recent messages: {e}");
                 }
                 loop {
-                    let size = match stream.read_u32().await {
-                        Ok(s) => s as usize,
-                        Err(_) => {
+                    let data = match Packet::read_async(&mut stream).await {
+                        Ok(p) => p,
+                        Err(e) => {
+                            // error-kind is other on serde error
+                            if let ErrorKind::Other = e.kind() {
+                                let e: serde_json::Error =
+                                    e.downcast().expect("should be serde error");
+                                log_and!(continue, "warn", "client send invalid packet: {e}");
+                            }
                             client_handler::handle_closed_client(query_sender, uid).await;
                             return;
                         }
-                    };
-                    let mut data = vec![0u8; size];
-                    if stream.read_exact(&mut data).await.is_err() {
-                        client_handler::handle_closed_client(query_sender, uid).await;
-                        return;
-                    }
-                    let data: Packet = match serde_json::from_slice(&data) {
-                        Ok(p) => p,
-                        Err(e) => log_and!(continue, "warn", "invalid packet sent: {e}"),
                     };
                     let (query, recv) = query::Query::new(data, uid);
                     let _ = query_sender.send(query).await;
