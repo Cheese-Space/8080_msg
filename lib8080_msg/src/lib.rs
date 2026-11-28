@@ -8,6 +8,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::alloc::Allocator;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, FileTimes};
@@ -399,6 +400,25 @@ impl Packet {
         reader.read_exact(&mut data).await?;
         serde_json::from_slice(&data).map_err(io::Error::other)
     }
+    /// Write a packet to a vec
+    pub fn write_to_vec<A: Allocator>(
+        &self,
+        stream: &mut Vec<u8, A>,
+    ) -> Result<(), serde_json::Error> {
+        let original_len = stream.len();
+        // make room for the size
+        for _ in 0..4 {
+            stream.push(0);
+        }
+        let start_of_data = stream.len();
+        if let Err(e) = serde_json::to_writer(&mut *stream, self) {
+            stream.truncate(original_len);
+            return Err(e);
+        }
+        let size = (stream[start_of_data..].len() as u32).to_be_bytes();
+        stream[start_of_data - 4..start_of_data].copy_from_slice(&size);
+        Ok(())
+    }
     /// Send a [`Packet`] to a writer.
     pub fn send<W: Write>(&self, stream: &mut W) -> io::Result<()> {
         let data_as_bytes = Vec::try_from(self).map_err(io::Error::other)?;
@@ -437,13 +457,9 @@ impl Packet {
 impl TryFrom<&Packet> for Vec<u8> {
     type Error = serde_json::Error;
     fn try_from(value: &Packet) -> Result<Self, Self::Error> {
-        let contents = serde_json::to_vec(value)?;
-        let mut header = (contents.len() as u32).to_be_bytes().to_vec();
-        header.reserve(contents.len());
-        for i in contents {
-            header.push(i);
-        }
-        Ok(header)
+        let mut vec = Vec::with_capacity(4);
+        value.write_to_vec(&mut vec)?;
+        Ok(vec)
     }
 }
 #[cfg(test)]
