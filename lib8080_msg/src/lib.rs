@@ -388,7 +388,7 @@ impl Packet {
         let size = u32::from_be_bytes(size) as usize;
         let mut data = vec![0u8; size];
         reader.read_exact(&mut data)?;
-        Ok(serde_json::from_slice(&data).map_err(|err| io::Error::other(err))?)
+        serde_json::from_slice(&data).map_err(io::Error::other)
     }
     /// Read a [`Packet`] from a reader
     #[cfg(feature = "async")]
@@ -397,7 +397,7 @@ impl Packet {
         let size = reader.read_u32().await? as usize;
         let mut data = vec![0u8; size];
         reader.read_exact(&mut data).await?;
-        Ok(serde_json::from_slice(&data).map_err(|err| io::Error::other(err))?)
+        serde_json::from_slice(&data).map_err(io::Error::other)
     }
     /// Send a [`Packet`] to a writer.
     pub fn send<W: Write>(&self, stream: &mut W) -> io::Result<()> {

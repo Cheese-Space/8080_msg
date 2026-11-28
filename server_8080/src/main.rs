@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::id as pid;
 use std::sync::Arc;
 use temp_dir::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::signal::ctrl_c;
 use tokio::sync::Mutex;
