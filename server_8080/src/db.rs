@@ -66,17 +66,15 @@ impl DbExt for DBPool {
         n: u32,
         writer: &mut W,
     ) -> Result<()> {
-        // prevents excessive sys calls which could hurt performance
-        let mut writer = BufWriter::new(writer);
         let vec = self
             .conn(move |db| {
                 let mut stmt = db.prepare(
                 "SELECT user, message FROM Messages WHERE id > (SELECT MAX(id) - ? FROM Messages)",
-            )?;
+                )?;
                 let iter = stmt.query_map([n], |row| {
                     let user: String = row.get("user")?;
                     let msg: String = row.get("message")?;
-                    Ok(lib::Packet::Msg(Message::new(&user, &msg)))
+                    Ok(lib::Packet::Msg(Message::new_from_owned(user, msg)))
                 })?;
                 let mut buf = Vec::with_capacity(n as usize);
                 for p in iter {
@@ -85,9 +83,11 @@ impl DbExt for DBPool {
                 Ok(buf)
             })
             .await?;
+        let mut data = Vec::new();
         for packet in vec {
-            writer.write_all(&Vec::try_from(&packet)?).await?;
+            packet.write_to_vec(&mut data)?;
         }
+        writer.write_all(&data).await?;
         writer.flush().await?;
         Ok(())
     }
