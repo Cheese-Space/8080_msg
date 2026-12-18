@@ -1,5 +1,5 @@
-//! The internal library for server_8080 and tty_8080.  
-//! More usage examples will come when the guide on making a custom client is finished.  
+//! The internal library for server_8080 and tty_8080.
+//! More usage examples will come when the guide on making a custom client is finished.
 //!
 //! # async
 //! If you want to use any async function from this crate, you have to enable the async feature AND use tokio as your async runtime.
@@ -8,11 +8,12 @@
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::alloc::Allocator;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, FileTimes};
 use std::io::ErrorKind;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 #[cfg(feature = "async")]
 use std::marker::Unpin;
 use std::ops::{Deref, DerefMut};
@@ -22,13 +23,13 @@ use std::time::SystemTime;
 #[cfg(feature = "async")]
 use tokio::fs::{self as async_fs, File as AsyncFile, FileTimes as AsyncTimes};
 #[cfg(feature = "async")]
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 // could change into a TinyStr in the future
 /// The type representing a username.
 ///
 /// It is not guaranteed that this type will always be a String.
 pub type Username = String;
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 /// Represents a message.
 pub struct Message {
     /// The user who send the message.
@@ -56,6 +57,11 @@ impl Message {
             msg: msg.to_string(),
         }
     }
+    /// Create a new message from owned Strings.
+    #[inline]
+    pub fn new_from_owned(user: String, msg: String) -> Self {
+        Self { user, msg }
+    }
 }
 
 impl fmt::Display for Message {
@@ -63,7 +69,7 @@ impl fmt::Display for Message {
         write!(f, "{}", self.msg)
     }
 }
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 /// File metadata.
 pub struct Metadata {
     file_extension: Option<String>,
@@ -74,7 +80,7 @@ pub struct Metadata {
 impl Metadata {
     /// Get the file extension.
     pub fn extension(&self) -> Option<&str> {
-        self.file_extension.as_ref().map(|s| s.as_str())
+        self.file_extension.as_deref()
     }
     /// Get the file name.
     pub fn name(&self) -> &str {
@@ -105,18 +111,18 @@ impl fmt::Display for Metadata {
     }
 }
 #[cfg(feature = "async")]
-trait PathBufExt: Sized {
-    async fn is_dir_async(self) -> io::Result<bool>;
+trait PathBufExt {
+    async fn is_dir_async(&self) -> io::Result<bool>;
 }
 #[cfg(feature = "async")]
-impl PathBufExt for &mut PathBuf {
+impl PathBufExt for PathBuf {
     #[inline]
-    async fn is_dir_async(self) -> io::Result<bool> {
+    async fn is_dir_async(&self) -> io::Result<bool> {
         async_fs::metadata(self).await.map(|m| m.is_dir())
     }
 }
 /// A file send by a user.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct UserFile {
     data: Vec<u8>,
     metadata: Metadata,
@@ -181,12 +187,9 @@ impl UserFile {
         let mut file = File::create_new(path)?;
         file.write_all(&self.data)?;
         let times = FileTimes::new();
-        let accsessed = self.metadata.accessed.unwrap_or_else(|| SystemTime::now());
-        let modified = self
-            .metadata
-            .last_modified
-            .unwrap_or_else(|| SystemTime::now());
-        file.set_times(times.set_accessed(accsessed).set_modified(modified))?;
+        let accessed = self.metadata.accessed.unwrap_or_else(SystemTime::now);
+        let modified = self.metadata.last_modified.unwrap_or_else(SystemTime::now);
+        file.set_times(times.set_accessed(accessed).set_modified(modified))?;
         Ok(())
     }
     #[cfg(feature = "async")]
@@ -207,12 +210,9 @@ impl UserFile {
         file.write_all(&self.data).await?;
         file.flush().await?;
         let times = AsyncTimes::new();
-        let accsessed = self.metadata.accessed.unwrap_or_else(|| SystemTime::now());
-        let modified = self
-            .metadata
-            .last_modified
-            .unwrap_or_else(|| SystemTime::now());
-        file.set_times(times.set_accessed(accsessed).set_modified(modified))
+        let accessed = self.metadata.accessed.unwrap_or_else(SystemTime::now);
+        let modified = self.metadata.last_modified.unwrap_or_else(SystemTime::now);
+        file.set_times(times.set_accessed(accessed).set_modified(modified))
             .await?;
         Ok(())
     }
@@ -233,7 +233,7 @@ impl DerefMut for UserFile {
     }
 }
 /// A message with a file.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct FileTransfer {
     msg: Message,
     file: UserFile,
@@ -358,7 +358,7 @@ pub enum Packet {
     GetPort,
     /// client: asks the server to kick a certain person
     Kick(Username),
-    /// client: asks the server to change the privilege of a certain user  
+    /// client: asks the server to change the privilege of a certain user
     SetPrivilege(Username, UserPrivilege),
     /// client + server: sends a message to a client or the server
     Msg(Message),
@@ -382,26 +382,65 @@ pub enum Packet {
     },
 }
 impl Packet {
+    /// Read a [`Packet`] from a reader.
+    pub fn read<R: Read>(reader: &mut R) -> io::Result<Self> {
+        let mut size = [0u8; 4];
+        reader.read_exact(&mut size)?;
+        let size = u32::from_be_bytes(size) as usize;
+        let mut data = vec![0u8; size];
+        reader.read_exact(&mut data)?;
+        serde_json::from_slice(&data).map_err(io::Error::other)
+    }
+    /// Read a [`Packet`] from a reader
+    #[cfg(feature = "async")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
+    pub async fn read_async<R: AsyncReadExt + Unpin>(reader: &mut R) -> io::Result<Self> {
+        let size = reader.read_u32().await? as usize;
+        let mut data = vec![0u8; size];
+        reader.read_exact(&mut data).await?;
+        serde_json::from_slice(&data).map_err(io::Error::other)
+    }
+    /// Write a packet to a vec
+    pub fn write_to_vec<A: Allocator>(
+        &self,
+        stream: &mut Vec<u8, A>,
+    ) -> Result<(), serde_json::Error> {
+        let original_len = stream.len();
+        // make room for the size
+        for _ in 0..4 {
+            stream.push(0);
+        }
+        let start_of_data = stream.len();
+        if let Err(e) = serde_json::to_writer(&mut *stream, self) {
+            stream.truncate(original_len);
+            return Err(e);
+        }
+        let size = (stream[start_of_data..].len() as u32).to_be_bytes();
+        stream[start_of_data - 4..start_of_data].copy_from_slice(&size);
+        Ok(())
+    }
     /// Send a [`Packet`] to a writer.
     pub fn send<W: Write>(&self, stream: &mut W) -> io::Result<()> {
-        let data_as_bytes = Vec::from(self);
-        stream.write_all(&data_as_bytes)
+        let data_as_bytes = Vec::try_from(self).map_err(io::Error::other)?;
+        stream.write_all(&data_as_bytes)?;
+        stream.flush()
     }
     /// Send a [`Packet`] to an async writer.
     ///
-    /// Note that This function only works on async writers which implement tokio's [`AsyncWriteExt`](https://docs.rs/tokio/latest/tokio/io/trait.AsyncWriteExt.html) trait.  
+    /// Note that This function only works on async writers which implement tokio's [`AsyncWriteExt`](https://docs.rs/tokio/latest/tokio/io/trait.AsyncWriteExt.html) trait.
     /// If you want to send a packet to a non-tokio async writer, then you can convert the packet to a [`Vec<u8>`](https://doc.rust-lang.org/std/vec/struct.Vec.html):
     /// ``` rust
     /// # use lib8080_msg::Packet;
     /// let packet = Packet::Exit;
     /// let packet_as_bytes = Vec::from(&packet);
-    /// ```  
+    /// ```
     // TODO: allow all async writers?
     #[cfg(feature = "async")]
     #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub async fn send_async<W: AsyncWriteExt + Unpin>(&self, stream: &mut W) -> io::Result<()> {
-        let data_as_bytes = Vec::from(self);
-        stream.write_all(&data_as_bytes).await
+        let data_as_bytes = Vec::try_from(self).map_err(io::Error::other)?;
+        stream.write_all(&data_as_bytes).await?;
+        stream.flush().await
     }
     /// Get the inner [`Message`] of a [`Packet`].
     ///
@@ -415,18 +454,12 @@ impl Packet {
         }
     }
 }
-impl From<&Packet> for Vec<u8> {
-    /// Convert a [`Packet`] to a [`Vec<u8>`](https://doc.rust-lang.org/std/vec/struct.Vec.html).
-    ///
-    /// Useful if you want to use another async runtime than Tokio.
-    fn from(value: &Packet) -> Self {
-        let contents = serde_json::to_vec(value).unwrap();
-        let mut header = (contents.len() as u32).to_be_bytes().to_vec();
-        header.reserve(contents.len());
-        for i in contents {
-            header.push(i);
-        }
-        header
+impl TryFrom<&Packet> for Vec<u8> {
+    type Error = serde_json::Error;
+    fn try_from(value: &Packet) -> Result<Self, Self::Error> {
+        let mut vec = Vec::with_capacity(4);
+        value.write_to_vec(&mut vec)?;
+        Ok(vec)
     }
 }
 #[cfg(test)]
@@ -436,7 +469,7 @@ mod tests {
     #[test]
     fn send_test() {
         let packet = Packet::GetPort;
-        let packet_as_bytes = Vec::from(&packet);
+        let packet_as_bytes = Vec::try_from(&packet).unwrap();
         let mut should_be_same_as_packet: Vec<u8> = Vec::with_capacity(packet_as_bytes.len());
         packet.send(&mut should_be_same_as_packet).unwrap();
         assert_eq!(should_be_same_as_packet, packet_as_bytes);
