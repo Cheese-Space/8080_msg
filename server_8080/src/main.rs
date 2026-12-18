@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::id as pid;
 use std::sync::Arc;
 use temp_dir::TempDir;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{self, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::signal::ctrl_c;
 use tokio::sync::Mutex;
@@ -94,12 +94,13 @@ async fn main() -> anyhow::Result<()> {
                     log_and!(return, "error", "failed to connect to user: {e}");
                 }
             };
-            let mut stream = match acceptor.accept(connection).await {
+            let stream = match acceptor.accept(connection).await {
                 Ok(s) => s,
                 Err(e) => {
                     log_and!(return, "error", "failed to connect to user: {e}");
                 }
             };
+            let (mut reader, mut writer) = io::split(stream);
             let sender_clone = query_send.clone();
             let recv_clone = msg_recv.resubscribe();
             let db_clone = db_client.clone();
@@ -110,26 +111,45 @@ async fn main() -> anyhow::Result<()> {
                 let query_sender = sender_clone;
                 let mut msg_recv = recv_clone;
                 let (uid, uname) =
-                    match client_handler::register_user(&mut stream, &query_sender).await {
+                    match client_handler::register_user(&mut reader, &query_sender).await {
                         Ok(id) => id,
                         Err(e) => log_and!(return, "error", "failed to register user: {e}"),
                     };
                 if let Err(e) = db_client
-                    .send_n_most_recent(N_MOST_RECENT, &mut stream)
+                    .send_n_most_recent(N_MOST_RECENT, &mut writer)
                     .await
                 {
                     log::warn!("failed to send {N_MOST_RECENT} most recent messages: {e}");
                 }
                 loop {
-                    let data = match Packet::read_async(&mut stream).await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            // error-kind is other on serde error
-                            if let ErrorKind::Other = e.kind() {
-                                let e: serde_json::Error =
-                                    e.downcast().expect("should be serde error");
-                                log_and!(continue, "warn", "client send invalid packet: {e}");
+                    let fut = Packet::read_async(&mut reader);
+                    tokio::pin!(fut);
+                    let result = loop {
+                        tokio::select! {
+                            result = &mut fut => break result,
+                            result = msg_recv.recv() => {
+                                let Ok(packet) = result else {
+                                    continue;
+                                };
+                                if packet.get_inner_msg().expect("has msg").get_username() == uname {
+                                    // clients should display their own messages
+                                    continue;
+                                }
+                                let data = Vec::try_from(packet.as_ref()).unwrap_or_default();
+                                let _ = writer.write_all(&data).await;
+                                let _ = writer.flush().await;
                             }
+                        }
+                    };
+                    let data = match result {
+                        Ok(p) => p,
+                        Err(e) if let ErrorKind::Other = e.kind() => {
+                            let err: serde_json::Error = e
+                                .downcast()
+                                .expect("if errorkind is other, then its a serde error");
+                            log_and!(continue, "warn", "failed to parse request: {err}");
+                        }
+                        Err(_) => {
                             client_handler::handle_closed_client(query_sender, uid).await;
                             return;
                         }
@@ -137,27 +157,12 @@ async fn main() -> anyhow::Result<()> {
                     let (query, recv) = query::Query::new(data, uid);
                     let _ = query_sender.send(query).await;
                     let result = recv.await.expect("should not close before sending");
-                    let message = match msg_recv.try_recv() {
-                        Ok(m) => {
-                            if m.get_inner_msg().expect("has msg").get_username() == uname {
-                                // client is responsible for displaying its own messages
-                                Vec::new()
-                            } else {
-                                Vec::try_from(m.as_ref()).unwrap_or_default()
-                            }
-                        }
-                        Err(_) => Vec::new(),
-                    };
-                    let mut data = match result {
+                    let data = match result {
                         Ok(d) => d,
                         Err(e) => Vec::try_from(&Packet::Msg(e.into())).unwrap_or_default(),
                     };
-                    data.reserve(message.len());
-                    for byte in message {
-                        data.push(byte);
-                    }
-                    let _ = stream.write_all(&data).await;
-                    let _ = stream.flush().await;
+                    let _ = writer.write_all(&data).await;
+                    let _ = writer.flush().await;
                 }
             });
             thread_book.lock().await.push(handle.abort_handle());
