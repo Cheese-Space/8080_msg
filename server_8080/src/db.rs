@@ -3,7 +3,7 @@ use lib8080_msg::{self as lib, Message};
 use std::error::Error as StdError;
 use std::fmt;
 use std::marker::Unpin;
-use tokio::io::{self, AsyncWriteExt, BufWriter};
+use tokio::io::{self, AsyncWriteExt};
 type Result<T, E = Error> = ::core::result::Result<T, E>;
 #[derive(Debug)]
 pub enum Error {
@@ -51,6 +51,7 @@ impl StdError for Error {
 mod inner {
     pub trait Inner {}
 }
+// TODO: impl DbExt for async_sqlite::Client, only one thread actually needs to have a conn with the db
 impl inner::Inner for DBPool {}
 pub trait DbExt: inner::Inner {
     async fn send_n_most_recent<W: AsyncWriteExt + Unpin>(
@@ -94,14 +95,13 @@ impl DbExt for DBPool {
     async fn add_record(&self, msg: &lib::Message) -> Result<()> {
         let message = msg.get_message().to_string();
         let user = msg.get_username().to_string();
-        self.conn(move |conn| {
+        self.conn(|conn| {
             conn.execute(
                 "INSERT INTO Messages (user, message) VALUES (?, ?)",
                 [user, message],
-            )?;
-            Ok(())
+            )
         })
-        .await
-        .map_err(|e| e.into())
+        .await?;
+        Ok(())
     }
 }
