@@ -1,5 +1,5 @@
-//! The internal library for server_8080 and tty_8080.  
-//! More usage examples will come when the guide on making a custom client is finished.  
+//! The internal library for server_8080 and tty_8080.
+//! More usage examples will come when the guide on making a custom client is finished.
 //!
 //! # async
 //! If you want to use any async function from this crate, you have to enable the async feature AND use tokio as your async runtime.
@@ -358,7 +358,7 @@ pub enum Packet {
     GetPort,
     /// client: asks the server to kick a certain person
     Kick(Username),
-    /// client: asks the server to change the privilege of a certain user  
+    /// client: asks the server to change the privilege of a certain user
     SetPrivilege(Username, UserPrivilege),
     /// client + server: sends a message to a client or the server
     Msg(Message),
@@ -427,13 +427,13 @@ impl Packet {
     }
     /// Send a [`Packet`] to an async writer.
     ///
-    /// Note that This function only works on async writers which implement tokio's [`AsyncWriteExt`](https://docs.rs/tokio/latest/tokio/io/trait.AsyncWriteExt.html) trait.  
+    /// Note that This function only works on async writers which implement tokio's [`AsyncWriteExt`](https://docs.rs/tokio/latest/tokio/io/trait.AsyncWriteExt.html) trait.
     /// If you want to send a packet to a non-tokio async writer, then you can convert the packet to a [`Vec<u8>`](https://doc.rust-lang.org/std/vec/struct.Vec.html):
     /// ``` rust
     /// # use lib8080_msg::Packet;
     /// let packet = Packet::Exit;
     /// let packet_as_bytes = Vec::from(&packet);
-    /// ```  
+    /// ```
     // TODO: allow all async writers?
     #[cfg(feature = "async")]
     #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
