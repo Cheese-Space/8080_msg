@@ -169,7 +169,7 @@ impl Query {
                 let file = transfer.get_file();
                 let hash = file.sha256_hash();
                 let msg = match file
-                    .write_to_disk_async(&mut state.cache_path.to_path_buf(), Some(file.name()))
+                    .write_to_disk_async(&mut state.cache_path.to_path_buf(), Some(&hash))
                     .await
                 {
                     Ok(_) => {
@@ -179,18 +179,16 @@ impl Query {
                         let _ = state.msg_sender.send(msg);
                         Vec::new()
                     }
-                    Err(e) => match e.kind() {
-                        ErrorKind::AlreadyExists => {
-                            Vec::try_from(&Packet::Msg(lib::Message::new_from_owned(
-                                "server".into(),
-                                format!(
-                                    "requested file already exist:\nname: {}\nhash: {hash}",
-                                    file.name()
-                                ),
-                            )))?
-                        }
-                        _ => return Err(e.into()),
-                    },
+                    Err(e) if let ErrorKind::AlreadyExists = e.kind() => {
+                        Vec::try_from(&Packet::Msg(lib::Message::new_from_owned(
+                            "server".into(),
+                            format!(
+                                "requested file already exist:\nname: {}\nhash: {hash}",
+                                file.name()
+                            ),
+                        )))?
+                    }
+                    Err(e) => return Err(e.into()),
                 };
                 Ok(msg)
             }
